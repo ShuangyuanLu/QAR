@@ -268,3 +268,89 @@ reports/risk_check_spy_regime.csv
 ```
 
 The beta-neutral test scales long and short legs to reduce market beta exposure, so it is not necessarily dollar-neutral.
+
+## Step 12: Machine-Learning Model Comparison
+
+The current machine-learning experiment predicts the cross-sectional rank of each stock's
+`forward_return_20d` using the 12 factors listed above. The experiment uses 501 current
+S&P 500 constituents, with data beginning in 2014 and an untouched test period from
+2024-01-31 through 2026-07-10.
+
+The evaluation is designed to reduce lookahead and model-selection bias:
+
+1. Factor and target values are cross-sectionally standardized by date.
+2. Twenty trading dates are purged between training and later evaluation periods.
+3. Hyperparameters and training epochs are selected using only pre-2024 validation data.
+4. Models are refitted on all eligible pre-test observations before test predictions are made.
+5. Performance is measured using mean daily cross-sectional Spearman rank IC.
+6. Newey-West t-statistics and 20-date block bootstrap intervals account for the strong
+   autocorrelation caused by overlapping 20-day targets.
+
+### Out-of-sample results
+
+| Model | Inputs | Test mean IC | Newey-West t-stat | 95% block-bootstrap CI |
+| --- | --- | ---: | ---: | ---: |
+| Ridge | Current 12-factor snapshot | **0.0449** | 1.43 | `[-0.0153, 0.1065]` |
+| Transformer | Trailing `20 x 12` factor sequence | 0.0298 | 1.11 | `[-0.0215, 0.0842]` |
+| LightGBM | Current 12-factor snapshot | 0.0283 | 1.39 | `[-0.0099, 0.0702]` |
+| LSTM | Trailing `20 x 12` factor sequence | 0.0231 | 1.09 | `[-0.0169, 0.0673]` |
+| MLP, validation-IC selected | Current 12-factor snapshot | 0.0204 | 1.09 | `[-0.0133, 0.0602]` |
+
+Ridge, LightGBM, and the reported MLP use 305,192 test rows. The sequence-model
+comparison uses the 305,078 rows with a complete 20-date history for every model. On
+that exactly matched sample, Ridge IC is 0.0446 and MLP IC is 0.0202; the interpretation
+is unchanged.
+
+### Model details and findings
+
+- The MLP has two hidden layers (`32 -> 16`), ReLU activations, dropout, AdamW weight
+  decay, and a Huber training loss. Choosing the epoch by validation IC improved test IC
+  from 0.0164 to 0.0204, but the paired improvement was not statistically significant.
+- A pre-test walk-forward search selected stronger MLP weight decay of `0.03` at epoch
+  25. It produced test IC of 0.0137 versus 0.0166 for the independently retuned `0.0001`
+  baseline. Stronger shrinkage therefore did not improve the held-out result.
+- The LSTM is a one-layer, 32-hidden-unit model with 5,985 trainable parameters. Its
+  pre-test stability rule selected epoch 1.
+- The Transformer is one 32-dimensional, four-head encoder block with 9,697 trainable
+  parameters. Its pre-test stability rule also selected epoch 1.
+- On the matched test sample, LSTM minus MLP IC is `+0.0029` with Newey-West t-stat
+  0.32. Transformer minus MLP IC is `+0.0096` with t-stat 0.60 and 95% block-bootstrap
+  interval `[-0.0198, 0.0412]`. The sequence models beat the MLP numerically, but there
+  is not convincing evidence that the improvement is persistent.
+- The Transformer's advantage over the MLP is concentrated in 2025. Ridge has the
+  highest IC in 2024, 2025, and the available part of 2026.
+- A validation-selected Ridge-LightGBM blend did not improve the test result: blend IC
+  was 0.0447 versus Ridge IC of 0.0449. LightGBM trained on Ridge residuals received zero
+  validation-selected weight.
+- There are 612 nominal daily IC observations, but overlapping targets reduce their
+  effective information to roughly 35-48 independent observations. None of the
+  individual model IC block-bootstrap intervals excludes zero at the 95% level.
+
+The main conclusion is that greater model capacity has not beaten the stable linear
+Ridge relationship in this factor set. Many inputs already summarize temporal behavior,
+including 20/60/120-day momentum, rolling volatility, and moving averages. LSTM and
+Transformer histories can therefore learn redundant and regime-sensitive patterns rather
+than genuinely new signal.
+
+Run the main model experiments with:
+
+```bash
+/home/shuan/finance_env/bin/python lightgbm_ic.py
+/home/shuan/finance_env/bin/python mlp_regularization_tuning.py
+/home/shuan/finance_env/bin/python sequence_models_ic.py
+```
+
+Important result files:
+
+```text
+reports/sp500_current_robust_ic_summary.csv
+reports/sp500_current_mlp_ic_tuned_robust_summary.csv
+reports/sp500_current_mlp_weight_decay_robust_summary.csv
+reports/sp500_current_sequence_model_robust_summary.csv
+reports/sp500_current_sequence_model_paired_comparisons.csv
+reports/sp500_current_ridge_lightgbm_blend_summary.csv
+```
+
+The S&P 500 universe contains current constituents rather than point-in-time membership.
+These results therefore contain survivorship bias and should be treated as research
+diagnostics, not as a production trading backtest.
